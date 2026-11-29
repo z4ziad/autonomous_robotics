@@ -41,7 +41,7 @@ Part 2: Adds self-attention heads using the matrix view, the feed-forward layer 
   - Vaswani et al., [Attention Is All You Need](https://arxiv.org/abs/1706.03762) (2017)
   - Radford et al., [Language Models are Unsupervised Multitask Learners](https://github.com/openai/gpt-2) (GPT-2, 2019)
 
-**Lecture 2 · [Can Transformers "See" Images? ViT & CLIP](lectures/02_ViT_CLIP%20%282%29.pdf)**
+**Lecture 2 · [Can Transformers "See" Images? ViT & CLIP](lectures/02_ViT_CLIP%20%282%29.pdf)**.  
 ViT cuts an image into patches and feeds them to a transformer as tokens. CLIP trains an image encoder and a text encoder on captioned images, so that both share one embedding space.<br>   
 - *Papers:*. 
   - Dosovitskiy et al., [An Image is Worth 16x16 Words](https://arxiv.org/abs/2010.11929) (ViT, 2021) · 
