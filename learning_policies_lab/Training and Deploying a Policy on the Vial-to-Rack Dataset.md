@@ -147,6 +147,221 @@ SmolVLA reads the task sentence stored in the dataset ("Pick up the vial and pla
 
 **If the arm pauses between action chunks when the policy runs.** SmolVLA predicts 50 actions (1.7 s) per inference and each inference takes a noticeable fraction of a second on the station GPU. If that shows as a short stop every 1.7 s, add `--inference.type=rtc --inference.rtc.execution_horizon=10` to the Step 4 command: the policy then computes the next chunk while the current one is still being executed.
 
+## Step 2c: Train on Hugging Face Jobs, with checkpoints in public storage
+
+Use this step to train any of the course's seven policies (ACT, Diffusion, SmolVLA, π₀, Multitask DiT, π₀-FAST, GR00T) on a rented Hugging Face GPU instead of a station GPU. It is the only way to train π₀, π₀-FAST and GR00T, which do not fit on a station GPU, and a way to train the others when the stations are busy. The job is billed to the organization `autorobo`. Its checkpoints go to a **public** model repository of the organization, because the organization's private storage (100 GB) is nearly full and public storage has no such limit. The class datasets stay private: a policy repository holds model weights, training settings and optimizer state, and no camera images.
+
+**Once: create your own Hugging Face token.** Sign in at huggingface.co with the account that is a member of `autorobo` → your avatar → **Settings** → **Access Tokens** → **Create new token** → type **Write** → name it `autorobo-jobs` → **Create token**. Copy the token (it starts with `hf_` and is shown only once) into your password manager. Never paste it into a file, a chat or a shared document.
+
+**Every job: prepare a terminal.** A job can be submitted from a station PC or from any other computer: your own laptop, a home PC, Colab. The job runs on Hugging Face's GPU and installs LeRobot 0.6.1 there, so the submitting computer needs only the `hf` command and your token; it needs no GPU and no particular LeRobot version. The two cases differ only in how your token is given.
+
+*On a station PC*, logged in as `robotlab`, open a new terminal and run:
+
+```bash
+conda activate lerobot
+read -s -p "HF token: " HF_TOKEN; echo; export HF_TOKEN   # paste your token; nothing is shown
+```
+
+Your token is in effect in this terminal only; close the terminal when you are done. Do not run `hf auth login` on a station: it would replace the station's own token.
+
+*On any other computer*, open a terminal in the Python environment where `hf` is installed. Use Linux or macOS; on Windows use WSL or Git Bash, because the commands use bash syntax.
+
+```bash
+pip install -U 'huggingface_hub<2'   # only if `hf jobs` is missing or `--flavor l40sx1` is rejected
+hf auth login                        # once per computer; paste your token
+```
+
+The `<2` keeps a LeRobot 0.6.1 environment working, because LeRobot 0.6.1 requires version 1 of this package. After `hf auth login`, the option `--secrets HF_TOKEN` in the job command uses the saved token.
+
+*Then, in both cases*, check the account and set the run's names:
+
+```bash
+hf auth whoami                 # must print YOUR username and list autorobo
+export HF_ORG=autorobo
+export DATASET=vials_all_v1
+export TEAM=t3                 # your team: t1 to t5
+```
+
+These settings last until the terminal is closed. The run name, `RUN`, is set in the next part, because it depends on the policy.
+
+**Submit the job.** Pick one of the seven policies and run its block below, in the terminal prepared above. Each block sets the run name, `RUN`, which is also the name of the repository, then submits the job. All seven run on one L40S GPU (48 GB). ACT, Diffusion and SmolVLA use the same training settings as Steps 1, 2 and 2b; π₀, Multitask DiT, π₀-FAST and GR00T have no station step, so their settings appear only here.
+
+| Policy | Run name | Extras (in the job, and on the station that runs it) | Batch | Steps | Checkpoint every | Checkpoints kept | Size of one checkpoint | Time on one L40S, roughly |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ACT | `act_${DATASET}_${TEAM}` | `training` | 16 | 100,000 | 20,000 steps | 5 | 0.6 GB | 4–6 h |
+| Diffusion | `diffusion_${DATASET}_${TEAM}` | `training,diffusion` | 16 | 100,000 | 20,000 steps | 5 | 3 GB | 4–6 h |
+| SmolVLA | `smolvla_${DATASET}_${TEAM}` | `training,smolvla` | 16 | 20,000 | 5,000 steps | 4 | 3 GB | 2–3 h |
+| π₀ with LoRA | `pi0_lora_${DATASET}_${TEAM}` | `training,pi,peft` | 32 | 24,000 | 4,000 steps | 6 | 0.5 GB | 3–4 h |
+| Multitask DiT | `dit_${DATASET}_${TEAM}` | `training,multi_task_dit` | 64 | 30,000 | 6,000 steps | 5 | 5 GB | 2–4 h |
+| π₀-FAST with LoRA | `pi0fast_lora_${DATASET}_${TEAM}` | `training,pi,peft` | 16 | 48,000 | 8,000 steps | 6 | 0.5 GB | 6–9 h |
+| GR00T N1.7 | `groot_${DATASET}_${TEAM}` | `training,groot` | 32 | 40,000 | 10,000 steps | 4 | several GB; check the first | 5–8 h |
+
+Every row trains on about the same amount of data per model type: the vision-language models (SmolVLA, π₀, π₀-FAST, GR00T) start from pretrained weights and see the dataset 1 to 3 times; ACT, Diffusion and DiT start from scratch and see it 4 to 5 times. Times and sizes are estimates, not measurements; Multitask DiT, π₀-FAST and GR00T have not yet been trained in this course, so treat the first job of each as a test and watch its log.
+
+**ACT**
+
+```bash
+export RUN=act_${DATASET}_${TEAM}
+hf jobs run --flavor l40sx1 --timeout 10h --namespace ${HF_ORG} --secrets HF_TOKEN --detach \
+  huggingface/lerobot-gpu:latest bash -c "
+pip install 'lerobot[training]==0.6.1' && lerobot-train \
+  --policy.type=act \
+  --dataset.repo_id=${HF_ORG}/${DATASET} --policy.device=cuda \
+  --batch_size=16 --steps=100000 --save_freq=20000 --log_freq=200 \
+  --output_dir=outputs/${RUN} --job_name=${RUN} \
+  --policy.push_to_hub=true --policy.repo_id=${HF_ORG}/${RUN} --policy.private=false \
+  --save_checkpoint_to_hub=true"
+```
+
+**Diffusion**
+
+```bash
+export RUN=diffusion_${DATASET}_${TEAM}
+hf jobs run --flavor l40sx1 --timeout 10h --namespace ${HF_ORG} --secrets HF_TOKEN --detach \
+  huggingface/lerobot-gpu:latest bash -c "
+pip install 'lerobot[training,diffusion]==0.6.1' && lerobot-train \
+  --policy.type=diffusion \
+  --policy.resize_shape='[240, 320]' --policy.crop_ratio=0.9 \
+  --policy.noise_scheduler_type=DDIM --policy.num_inference_steps=10 \
+  --dataset.repo_id=${HF_ORG}/${DATASET} --policy.device=cuda \
+  --batch_size=16 --steps=100000 --save_freq=20000 --log_freq=200 \
+  --output_dir=outputs/${RUN} --job_name=${RUN} \
+  --policy.push_to_hub=true --policy.repo_id=${HF_ORG}/${RUN} --policy.private=false \
+  --save_checkpoint_to_hub=true"
+```
+
+**SmolVLA**
+
+```bash
+export RUN=smolvla_${DATASET}_${TEAM}
+hf jobs run --flavor l40sx1 --timeout 6h --namespace ${HF_ORG} --secrets HF_TOKEN --detach \
+  huggingface/lerobot-gpu:latest bash -c "
+pip install 'lerobot[training,smolvla]==0.6.1' && lerobot-train \
+  --policy.path=lerobot/smolvla_base \
+  --dataset.repo_id=${HF_ORG}/${DATASET} --policy.device=cuda \
+  --batch_size=16 --steps=20000 --save_freq=5000 --log_freq=200 \
+  --output_dir=outputs/${RUN} --job_name=${RUN} \
+  --policy.push_to_hub=true --policy.repo_id=${HF_ORG}/${RUN} --policy.private=false \
+  --save_checkpoint_to_hub=true"
+```
+
+**π₀ with LoRA**
+
+```bash
+export RUN=pi0_lora_${DATASET}_${TEAM}
+hf jobs run --flavor l40sx1 --timeout 8h --namespace ${HF_ORG} --secrets HF_TOKEN --detach \
+  huggingface/lerobot-gpu:latest bash -c "
+pip install 'lerobot[training,pi,peft]==0.6.1' && lerobot-train \
+  --policy.path=lerobot/pi0_base --policy.dtype=bfloat16 \
+  --peft.r=16 --peft.lora_alpha=32 --peft.target_modules=all-linear --policy.optimizer_lr=1e-4 \
+  --policy.scheduler_decay_steps=24000 --policy.scheduler_warmup_steps=1000 \
+  --dataset.repo_id=${HF_ORG}/${DATASET} --policy.device=cuda \
+  --batch_size=32 --steps=24000 --save_freq=4000 --log_freq=200 \
+  --output_dir=outputs/${RUN} --job_name=${RUN} \
+  --policy.push_to_hub=true --policy.repo_id=${HF_ORG}/${RUN} --policy.private=false \
+  --save_checkpoint_to_hub=true"
+```
+
+**Multitask DiT**
+
+A diffusion transformer conditioned on the task sentence and on the two camera views through CLIP encoders; it is the newer relative of Diffusion Policy and needs a large batch to train well.
+
+```bash
+export RUN=dit_${DATASET}_${TEAM}
+hf jobs run --flavor l40sx1 --timeout 8h --namespace ${HF_ORG} --secrets HF_TOKEN --detach \
+  huggingface/lerobot-gpu:latest bash -c "
+pip install 'lerobot[training,multi_task_dit]==0.6.1' && lerobot-train \
+  --policy.type=multi_task_dit --policy.use_amp=true \
+  --policy.image_resize_shape='[240, 320]' --policy.image_crop_shape='[224, 224]' \
+  --policy.noise_scheduler_type=DDIM --policy.num_inference_steps=10 \
+  --dataset.repo_id=${HF_ORG}/${DATASET} --policy.device=cuda \
+  --batch_size=64 --steps=30000 --save_freq=6000 --log_freq=200 \
+  --output_dir=outputs/${RUN} --job_name=${RUN} \
+  --policy.push_to_hub=true --policy.repo_id=${HF_ORG}/${RUN} --policy.private=false \
+  --save_checkpoint_to_hub=true"
+```
+
+**π₀-FAST with LoRA**
+
+The same 3-billion-parameter backbone as π₀, but it writes actions as tokens, one after another, instead of generating them by flow matching. It trains with LoRA like π₀; `--policy.gradient_checkpointing=true` trades some speed for memory, because its token sequences are long.
+
+```bash
+export RUN=pi0fast_lora_${DATASET}_${TEAM}
+hf jobs run --flavor l40sx1 --timeout 14h --namespace ${HF_ORG} --secrets HF_TOKEN --detach \
+  huggingface/lerobot-gpu:latest bash -c "
+pip install 'lerobot[training,pi,peft]==0.6.1' && lerobot-train \
+  --policy.path=lerobot/pi0fast-base --policy.dtype=bfloat16 --policy.gradient_checkpointing=true \
+  --peft.r=16 --peft.lora_alpha=32 --peft.target_modules=all-linear --policy.optimizer_lr=1e-4 \
+  --policy.scheduler_decay_steps=48000 --policy.scheduler_warmup_steps=1000 \
+  --dataset.repo_id=${HF_ORG}/${DATASET} --policy.device=cuda \
+  --batch_size=16 --steps=48000 --save_freq=8000 --log_freq=200 \
+  --output_dir=outputs/${RUN} --job_name=${RUN} \
+  --policy.push_to_hub=true --policy.repo_id=${HF_ORG}/${RUN} --policy.private=false \
+  --save_checkpoint_to_hub=true"
+```
+
+**GR00T N1.7**
+
+NVIDIA's 3-billion-parameter model, fine-tuned through LeRobot. Its language and vision parts stay frozen by default; only the action generator and the layers that connect it are trained. The settings follow NVIDIA's own SO-101 example: 16-action chunks, actions relative to the current joint positions except for the gripper, and image augmentation. This is LeRobot's GR00T and is separate from the GR00T containers of the NVIDIA workshop.
+
+```bash
+export RUN=groot_${DATASET}_${TEAM}
+hf jobs run --flavor l40sx1 --timeout 14h --namespace ${HF_ORG} --secrets HF_TOKEN --detach \
+  huggingface/lerobot-gpu:latest bash -c "
+pip install 'lerobot[training,groot]==0.6.1' && lerobot-train \
+  --policy.type=groot --policy.base_model_path=nvidia/GR00T-N1.7-3B \
+  --policy.embodiment_tag=new_embodiment \
+  --policy.chunk_size=16 --policy.n_action_steps=16 \
+  --policy.use_relative_actions=true --policy.relative_exclude_joints='[gripper]' \
+  --dataset.image_transforms.enable=true \
+  --dataset.repo_id=${HF_ORG}/${DATASET} --policy.device=cuda \
+  --batch_size=32 --steps=40000 --save_freq=10000 --log_freq=200 \
+  --output_dir=outputs/${RUN} --job_name=${RUN} \
+  --policy.push_to_hub=true --policy.repo_id=${HF_ORG}/${RUN} --policy.private=false \
+  --save_checkpoint_to_hub=true"
+```
+
+**Running these three on a station.** Install the policy's extras once on the station, for example `pip install 'lerobot[multi_task_dit]==0.6.1'`, and run it with Step 4. π₀-FAST and GR00T are the slowest of the seven on a station GPU; expect a short pause between action chunks.
+
+**A second run of the same policy by the same team** needs its own name, or its checkpoints overwrite those of the first run. Run `export RUN=${RUN}_run2` after the block's `export RUN=` line and before `hf jobs run`; in practice, run the block's first line, then that line, then the rest of the block.
+
+**If the job log shows "CUDA out of memory"**, submit the same block again with half the batch size and twice the steps, twice the checkpoint interval and twice the timeout; for π₀ and π₀-FAST, also twice `--policy.scheduler_decay_steps`. The model then sees the same amount of data.
+
+All seven blocks share these options:
+
+| Option | What it does |
+| --- | --- |
+| `--flavor l40sx1` | One L40S GPU with 48 GB. |
+| `--timeout` | A job stops after 30 minutes unless told otherwise. The timeouts above leave room to spare; billing stops when the job ends, not at the timeout. |
+| `--namespace ${HF_ORG}` | Runs the job under the organization and bills it there, not to your own account. |
+| `--secrets HF_TOKEN` | Passes your token into the job, so the job can read the private dataset and create the repository. |
+| `--detach` | Prints the job ID and returns at once; the job keeps running after you close the terminal. |
+| `pip install 'lerobot[<extras>]==0.6.1'` | Installs LeRobot 0.6.1, the version on the stations, with the extra packages that policy needs (column "Extras" in the table above), inside the job. A policy trained by another version may not load on the stations. |
+| `--policy.repo_id=${HF_ORG}/${RUN}` | The repository that receives the checkpoints and the final policy: in the organization, named after your run. |
+| `--policy.private=false` | Creates that repository **public**, so it does not use the organization's private storage. Without this option the repository can be created private. |
+| `--save_checkpoint_to_hub=true` | Uploads each checkpoint into `checkpoints/<step>` of that repository as soon as it is written. The job's own disk is erased when the job ends, so the repository holds the only copy. |
+| `--save_freq` | How often a checkpoint is saved. Every checkpoint is a full copy of the model and its optimizer state, so keep at most six per run; do not save more often than the table above. |
+
+**Follow the job.** Use the job ID printed by `hf jobs run`:
+
+```bash
+hf jobs ps --namespace ${HF_ORG}                  # running jobs of all teams
+hf jobs logs --namespace ${HF_ORG} <job id>       # training output; Ctrl+C stops watching, not the job
+hf jobs cancel --namespace ${HF_ORG} <job id>     # stops the job and its billing
+```
+
+**Use a checkpoint on a station.** The final policy sits at the top of the repository, and Step 4 loads it directly with `export POLICY=${HF_ORG}/${RUN}`. An earlier checkpoint must be downloaded first, because Step 4 cannot load a policy from a subfolder of a repository. For the checkpoint at step 16,000 (for another checkpoint, replace `016000` in both lines with its step written with six digits, for example `060000` for step 60,000):
+
+```bash
+hf download ${HF_ORG}/${RUN} --include "checkpoints/016000/pretrained_model/*" --local-dir ${HOME}/policies/${RUN}
+export POLICY=${HOME}/policies/${RUN}/checkpoints/016000/pretrained_model
+```
+
+Run the policy on a station, or on another computer that has LeRobot 0.6.1, the version the job trained with. A computer runs a policy only after its extras are installed with LeRobot 0.6.1 (column "Extras" in the table above); for π₀ with LoRA that is `pip install 'lerobot[pi,peft]==0.6.1'`, once per computer.
+
+**Keep public storage tidy.** Hugging Face asks that public storage be used responsibly. Delete the repository of a failed or abandoned run with `hf repos delete ${HF_ORG}/${RUN}`, and delete only repositories whose name carries your own team.
+
+
 ## Step 3: Find the checkpoint and bring it to a station
 
 Training writes checkpoints under the output folder, one subfolder per saved step and a link named `last` that always points to the newest:
